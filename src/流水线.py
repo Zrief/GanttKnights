@@ -31,7 +31,6 @@ import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from random import choice
 
 from .config import settings
 from .获取_prts import 下载图片, 获取事件列表, 获取首页
@@ -42,7 +41,6 @@ from .筛选_活动 import preprocess_data
 from .日志 import logger
 
 _DEFAULT_TITLE = "近期活动一览"
-_WARN_SECTIONS = ("凭证兑换", "新增时装", "新增模组")
 无提醒文案 = "博士，罗德岛当前所有行动均在正常排期内，无需提醒。"
 """没有任何节点命中时的回落文案。
 
@@ -52,15 +50,11 @@ _WARN_SECTIONS = ("凭证兑换", "新增时装", "新增模组")
 
 @dataclass(frozen=True)
 class 渲染结果:
-    """render_once() 的产出：产物路径 + 可播报的概要 + 今天的日差"""
+    """render_once() 的产出：产物路径 + 可播报的提醒 + 今天的日差"""
 
     图片路径: Path
-    概况: str
     提醒: str
-    标题: str
     条目数: int
-    名称数: int
-    分区计数: dict[str, int]
     变化: str = ""
     """今天的日差（`较 09-14：🆕 甲、乙｜🧹 清理 3`）；没有变化/首次记录时为空串。
 
@@ -73,6 +67,12 @@ class 渲染结果:
 
 # ============================ 数据获取（入口层按需调用）============================
 
+def _记状态(数据目录, 现在字符串: str, 问题=(), *, 成功=True) -> None:
+    """更新状态落盘（模块级显式传参，2026-11-06；原为 更新数据 内的闭包）。"""
+    from .更新状态 import 记录更新状态
+    记录更新状态(数据目录, 现在字符串, 问题, 成功=成功)
+
+
 def 更新数据(现在字符串: str, 回溯已结束: bool = False) -> "数据变化 | None":
     """爬取 + 解析 + 合并 + 保存活动数据（不含首页新增预告）
 
@@ -84,9 +84,6 @@ def 更新数据(现在字符串: str, 回溯已结束: bool = False) -> "数据
     旧行与旧六列格式都不保留；重建不会跳过身份校验，网络/解析/校验失败时旧文件必须原样保留。
     日常刷新是增量合并，不删除本次没抓到的行。
     """
-    from .更新状态 import 记录更新状态
-    def 记状态(问题=(), *, 成功=True):
-        记录更新状态(settings.数据目录, 现在字符串, 问题, 成功=成功)
 
     if 回溯已结束:
         logger.info("初始化扫描：全量扫描后**覆盖重建**（旧数据与旧格式都不保留）")
@@ -94,18 +91,18 @@ def 更新数据(现在字符串: str, 回溯已结束: bool = False) -> "数据
         api原始 = 获取事件列表(settings.api_limit)
     except Exception:
         logger.exception("获取事件列表失败（网络可能断开了）")
-        记状态(('获取事件列表失败，请查看日志',), 成功=False)
+        _记状态(settings.数据目录, 现在字符串, ('获取事件列表失败，请查看日志',), 成功=False)
         return None
     if not api原始:
         logger.warning("API 未返回数据")
-        记状态(('API 未返回数据',), 成功=False)
+        _记状态(settings.数据目录, 现在字符串, ('API 未返回数据',), 成功=False)
         return None
 
     try:
         活动列表 = API转活动列表(api原始, 现在字符串, 回溯已结束=回溯已结束)
     except Exception:
         logger.exception('活动解析失败，已保留原文件')
-        记状态(('活动解析失败，请查看日志',), 成功=False)
+        _记状态(settings.数据目录, 现在字符串, ('活动解析失败，请查看日志',), 成功=False)
         return None
     问题 = list(getattr(活动列表, '更新问题', ()))
     if getattr(活动列表, '身份问题', ()):
@@ -113,7 +110,7 @@ def 更新数据(现在字符串: str, 回溯已结束: bool = False) -> "数据
             检查身份写回(活动列表)
         except 身份冲突 as exc:
             logger.error("活动数据未写回，已保留原文件：%s", exc)
-            记状态((*问题, str(exc)), 成功=False)
+            _记状态(settings.数据目录, 现在字符串, (*问题, str(exc)), 成功=False)
             return None
     活动列表 = 合并商店(活动列表)
 
@@ -127,7 +124,7 @@ def 更新数据(现在字符串: str, 回溯已结束: bool = False) -> "数据
         问题.append('卡池一览获取失败，保留已有卡池记录')
 
     活动列表 = 去重排序(活动列表)
-    from .批次隔离 import 隔离批次冲突
+    from .隔离 import 隔离批次冲突
     活动列表 = 隔离批次冲突(活动列表)
     问题 = list(dict.fromkeys((*问题, *活动列表.更新问题)))
 
@@ -138,9 +135,9 @@ def 更新数据(现在字符串: str, 回溯已结束: bool = False) -> "数据
             差异 = 合并保存CSV(活动列表, settings.all_data_path, 现在字符串, 重建=回溯已结束)
         except (数据保护拦截, 身份冲突, OSError) as exc:
             logger.error("活动数据未写回，已保留原文件：%s", exc)
-            记状态((*问题, str(exc)), 成功=False)
+            _记状态(settings.数据目录, 现在字符串, (*问题, str(exc)), 成功=False)
             return None
-        记状态(问题)
+        _记状态(settings.数据目录, 现在字符串, 问题)
         logger.info("数据更新完成，共 %d 条活动%s", len(活动列表), '（部分来源已隔离）' if 问题 else '')
         # 合并的差异直接写成"今天的日差"（同一天第二次合并不改写），供推送/状态页稍后读取
         from .数据变化 import 记下并取, 默认路径
@@ -148,7 +145,7 @@ def 更新数据(现在字符串: str, 回溯已结束: bool = False) -> "数据
         return 记下并取(默认路径(settings.数据目录), 差异, 现在字符串[:10])
 
     logger.warning("未获取到有效活动")
-    记状态((*问题, '本次没有可安全保存的活动条目'), 成功=False)
+    _记状态(settings.数据目录, 现在字符串, (*问题, '本次没有可安全保存的活动条目'), 成功=False)
     return None
 
 
@@ -240,14 +237,24 @@ class 背景图缺失(RuntimeError):
     """
 
 
-def 挑选背景图(背景路径: str | Path | None = None) -> str:
-    """未指定背景时从 bg_dir 随机取一张；目录为空则抛 `背景图缺失`"""
+def 挑选背景图(背景路径: str | Path | None = None, *,
+               背景目录: str | Path | None = None,
+               现在时间: datetime | None = None) -> str:
+    """未指定背景时按日期顺序轮换（同一天同一张、换天切下一张）；目录为空抛 `背景图缺失`
+
+    CLI 与插件共用的唯一实现（2026-11-05 收敛；此前 CLI 每次随机，同一天两次出图
+    配色会跳变）。只认常见图片后缀、按文件名排序后以"自 1970-01-01 起的天数"取模轮换。
+    `背景目录` 缺省读 settings.bg_dir（插件侧注入自己的数据目录约定）。
+    """
     if 背景路径:
         return str(背景路径)
-    背景列表 = list(Path(settings.bg_dir).glob("*"))
-    if not 背景列表:
-        raise 背景图缺失(f"背景图目录为空: {settings.bg_dir}")
-    return str(choice(背景列表))
+    目录 = Path(背景目录 or settings.bg_dir)
+    后缀 = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+    候选 = sorted(p for p in 目录.glob("*") if p.is_file() and p.suffix.lower() in 后缀)
+    if not 候选:
+        raise 背景图缺失(f"背景图目录为空: {目录}")
+    天数 = ((现在时间 or datetime.now()).date() - datetime(1970, 1, 1).date()).days
+    return str(候选[天数 % len(候选)])
 
 
 def 读取新增内容() -> dict:
@@ -365,7 +372,7 @@ def render_once(
         logger.warning("没有即将开始或进行中的活动，请更新数据源。")
 
     # 背景图 → 整套配色由这一张图推导
-    背景 = 挑选背景图(背景路径)
+    背景 = 挑选背景图(背景路径, 现在时间=现在时间)
     主题 = 建主题(背景)
 
     # 底栏上新区（凭证/时装/模组）——按调用方的开关裁剪
@@ -417,12 +424,8 @@ def render_once(
 
     return 渲染结果(
         图片路径=输出,
-        概况=概况,
         提醒=提醒,
-        标题=标题,
         条目数=len(记录),
-        名称数=sum(len(新增内容.get(新增键[k]) or []) for k in _WARN_SECTIONS),
-        分区计数={区名: len(条目们) for 区名, 条目们 in 分区},
         变化=变化,
         有提醒=节点命中,
         更新提示=更新提示,

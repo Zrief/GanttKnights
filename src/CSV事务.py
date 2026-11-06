@@ -17,9 +17,11 @@ from typing import Iterator
 from uuid import uuid4
 
 
+class 身份存储冲突(ValueError):
+    """身份存储的公共异常（自 身份存储错误.py 并入，2026-11-05）：整批失败，无部分更新及文件副作用。"""
+
+
 def _冲突(message: str):
-    # 延迟导入：旧存储分支复用本模块时不形成模块导入循环。
-    from .身份存储错误 import 身份存储冲突
     return 身份存储冲突(message)
 
 

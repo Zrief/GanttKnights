@@ -29,11 +29,10 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .原子写 import 原子写文本
 from .汇总_活动 import 合并差异
 from .提醒文案 import 展示名
 from .日志 import logger
@@ -127,21 +126,6 @@ def 默认路径(数据目录: Path | str) -> Path:
     return Path(数据目录) / 文件名
 
 
-def _原子写(路径: Path, 体: str) -> None:
-    """同目录临时文件 + `os.replace`：读到的永远是完整 JSON"""
-    路径.parent.mkdir(parents=True, exist_ok=True)
-    fd, 临时 = tempfile.mkstemp(dir=str(路径.parent), prefix=".变化-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(体)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(临时, 路径)
-    finally:
-        if os.path.exists(临时):
-            os.unlink(临时)
-
-
 def 读(路径: Path | str, 日期: str = "") -> 数据变化 | None:
     """读记录；`日期` 非空时只接受那一天的（坏文件/缺字段/日期不符都返回 None）。"""
     try:
@@ -177,7 +161,7 @@ def 记下并取(路径: Path | str, 差异: 合并差异, 今天: str) -> 数�
         首次=差异.首次,
     )
     try:
-        _原子写(Path(路径), json.dumps(变化.转存(), ensure_ascii=False, indent=1))
+        原子写文本(路径, json.dumps(变化.转存(), ensure_ascii=False, indent=1), 前缀=".变化-")
     except OSError:
         logger.exception("数据变化记录写不进去（不影响出图）：%s", 路径)
     if 变化.文本():

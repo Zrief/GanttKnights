@@ -14,9 +14,8 @@ from __future__ import annotations
 import html
 import re
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Literal
-from .公告窗口检查 import 检查窗口一致性
+from datetime import datetime, timedelta
+from typing import Iterable, Literal, Protocol
 
 
 @dataclass(frozen=True)
@@ -66,8 +65,10 @@ def _转记录(record: dict) -> 局部记录:
 
 HEADER = re.compile(r"^(={1,6})(.+?)\1\s*$")
 QUOTES = re.compile(r"「([^」]+)」|【([^】]+)】|“([^”]+)”|『([^』]+)』|\"([^\"]+)\"")
-RANGE = re.compile(r"(?P<a>(?:\d{4}\s*年)?\d{1,2}\s*月\d{1,2}\s*日.*?)\s*(?:[～~—–-]|至)\s*(?P<b>(?:\d{4}\s*年)?\d{1,2}\s*月\d{1,2}\s*日.*)$")
+RANGE = re.compile(r"(?P<a>(?:\d{4}\s*年)?\d{1,2}\s*月\d{1,2}\s*日.*?)\s*(?:[～~—–-]|至)\s*(?P<b>(?:(?:\d{4}\s*年)?\d{1,2}\s*月\d{1,2}\s*日.*)|\d{1,2}\s*[:：]\s*\d{2})$")
+"""结束端点两种写法：完整的"X月X日…"，或同日短写法的纯时刻（"20:00 - 24:00"）。"""
 POINT = re.compile(r"(?:(\d{4})\s*年)?(\d{1,2})\s*月(\d{1,2})\s*日\s*(\d{1,2})\s*[:：]\s*(\d{2})")
+短点 = re.compile(r"^(\d{1,2})\s*[:：]\s*(\d{2})$")
 DATE_HINT = re.compile(r"\d{1,2}\s*月\d{1,2}\s*日|\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b")
 TIME_LABEL = re.compile(r"([^：:]*时间)\s*[：:]")
 
@@ -82,26 +83,64 @@ def _提取名称(text: str) -> list[str]:
     return [next(x for x in m.groups() if x) for m in QUOTES.finditer(text)]
 
 
+def _择年(月: int, 日: int, 年: int) -> int:
+    """起止只写"X月X日"时，取离基准年**年中**最近的那一年（旧轨 `_择年` 的近似继承：
+    基准从父活动窗中点近似为年中——跨年公告"12月31日"不会跟着 1 月的参考年推到未来）。"""
+    基准 = datetime(年, 7, 1)
+
+    def 距(y: int) -> int:
+        try:
+            return abs((datetime(y, 月, 日) - 基准).days)
+        except ValueError:          # 2月29日之类
+            return 10 ** 6
+
+    return min((年 - 1, 年, 年 + 1), key=距)
+
+
+def _剥尾注(t: str) -> str:
+    """端点后的括号尾注（"(限购一次)"之类）不算模糊时间——公告售卖行的真实写法。"""
+    return re.sub(r"[（(][^（）()]*[)）]\s*$", "", t).strip()
+
+
 def _解析窗口(line: str, year: int | None) -> tuple[tuple[str, str] | None, str]:
     interval = RANGE.search(line)
     if not interval:
         return None, "未找到完整日期范围"
-    start = POINT.fullmatch(interval["a"].strip())
-    end = POINT.fullmatch(interval["b"].strip())
-    if not start or not end:
+    start = POINT.fullmatch(_剥尾注(interval["a"].strip()))
+    if not start:
         return None, "端点含模糊时间或额外文字，未给出精确窗口"
     try:
-        sy = int(start[1]) if start[1] else year
-        if sy is None:
+        if start[1]:
+            sy = int(start[1])
+        elif year is not None:
+            sy = _择年(int(start[2]), int(start[3]), year)
+        else:
             return None, "缺少年份依据；开始端点未明示年份，不猜当前年份"
-        ey = int(end[1]) if end[1] else sy
         a = datetime(sy, *map(int, start.groups()[1:]))
-        b = datetime(ey, *map(int, end.groups()[1:]))
-        if b < a:
-            if not end[1] and a.month == 12 and b.month == 1:
-                b = b.replace(year=sy + 1)
+        短止 = 短点.fullmatch(interval["b"].strip())
+        if 短止 is not None:
+            # 同日短写法（"X月X日 20:00 - 24:00"）：24:00 规范到次日零点（除夕登录奖励
+            # 实测写法）；其余超界小时拒绝，不伪造窗口（对齐旧轨 解析时间 的短窗分支）
+            时, 分 = int(短止[1]), int(短止[2])
+            if 时 == 24 and 分 == 0:
+                b = a.replace(hour=0, minute=0) + timedelta(days=1)
+            elif 时 <= 23:
+                b = a.replace(hour=时, minute=分)
             else:
-                return None, "结束早于开始，拒绝自动滚到次年"
+                return None, f"结束小时 {时} 超界，不伪造窗口"
+            if b <= a:
+                return None, "结束不晚于开始"
+        else:
+            end = POINT.fullmatch(_剥尾注(interval["b"].strip()))
+            if not end:
+                return None, "端点含模糊时间或额外文字，未给出精确窗口"
+            ey = int(end[1]) if end[1] else sy
+            b = datetime(ey, *map(int, end.groups()[1:]))
+            if b < a:
+                if not end[1] and a.month == 12 and b.month == 1:
+                    b = b.replace(year=sy + 1)
+                else:
+                    return None, "结束早于开始，拒绝自动滚到次年"
     except ValueError as exc:
         return None, "非法日期：" + str(exc)
     return (a.strftime("%Y-%m-%d %H:%M:%S"), b.strftime("%Y-%m-%d %H:%M:%S")), ""
@@ -305,8 +344,17 @@ def 识别局部记录(正文: str, 年份: int | None, 起始行: int = 1) -> �
                 check_stage_role(r, line, number, raw)
                 continue
         if mode in {"板块", "子对象", "阶段组结束", "未确定分组"} and line.startswith("◆"):
-            # 即使没有认出关卡范围标题，也不能把其后局部开放时间提升为板块总窗。
+            # 疑似阶段行（◆第X段/预选期/招募期，无流程声明兜底）：记"角色未确定"，
+            # 让选用层拒绝用总窗冒充领取窗口（旧轨 招募阶段条目 的"不完整不退总览"语义）。
             body = line[1:].strip().strip("<〉>〈 ")
+            if 段名 := re.match(r"^(第[一二三四五六七八九十\d]+段|预选期|招募期)\s*(?:[：:]\s*(.*))?$", body):
+                record(段名.group(1), [], "角色未确定", number, raw, line)
+                mode = "未确定分组"
+                current_object = None
+                if DATE_HINT.search(line):
+                    covered.add(number)
+                continue
+            # 即使没有认出关卡范围标题，也不能把其后局部开放时间提升为板块总窗。
             mode = "未确定分组"
             current_object = None
             diagnostic("未知分组标题", number, raw, "缺少可确认的关卡上下文，保留后续时间候选")
@@ -324,7 +372,8 @@ def 识别局部记录(正文: str, 年份: int | None, 起始行: int = 1) -> �
         has_date = DATE_HINT.search(line)
         label_match = TIME_LABEL.search(line)
         if has_date or label_match:
-            known_labels = {"活动时间", "关卡开放时间", "活动关卡开放时间", "活动关卡开启时间", "开放时间", "开启时间", "兑换时间"}
+            known_labels = {"活动时间", "关卡开放时间", "活动关卡开放时间", "活动关卡开启时间",
+                            "开放时间", "开启时间", "售卖时间", "兑换时间"}
             label = label_match[1].strip() if label_match else ""
             is_range = bool(RANGE.search(line))
             if pending and (has_date or label in known_labels):
@@ -350,7 +399,13 @@ def 识别局部记录(正文: str, 年份: int | None, 起始行: int = 1) -> �
                     r["角色状态"] = "待确认"
                     diagnostic("未知时间标签", number, raw, "保留子对象时间候选，角色需核对")
             elif mode == "板块" and label in known_labels:
-                role = "明示关卡窗口" if "关卡" in label else "公告明示活动窗口" if label == "活动时间" else "角色未确定"
+                # 板块级明示窗口三角色（2026-11-05 双轨退役：与旧轨"总窗口"标签同口径——
+                # 活动/售卖/开放(开启)，供非主体板块在选用层取窗；主体仍只认"活动时间"）
+                role = ("明示关卡窗口" if "关卡" in label else
+                        "公告明示活动窗口" if label == "活动时间" else
+                        "公告明示售卖窗口" if label == "售卖时间" else
+                        "公告明示开放窗口" if label in ("开放时间", "开启时间") else
+                        "角色未确定")
                 record(label, [], role, number, raw, line)
                 if role == "角色未确定":
                     diagnostic("时间角色未确定", number, raw, "不能仅凭开放时间认定整体活动窗口")
@@ -404,4 +459,96 @@ def 识别局部记录(正文: str, 年份: int | None, 起始行: int = 1) -> �
     )
 
 
-__all__ = ['原文证据', '局部记录', '局部识别结果', '识别局部记录']
+
+
+# ============================ 窗口一致性检查（自 公告窗口检查.py 并入，2026-11-06）============================
+
+
+class 证据协议(Protocol):
+    行: int
+    文本: str
+
+
+class 窗口记录协议(Protocol):
+    标签: str
+    角色: str
+    窗口: tuple[str, str] | None
+    时间精度: str
+    角色状态: str
+    证据: tuple[证据协议, ...]
+
+
+def 检查窗口一致性(记录们: Iterable[窗口记录协议]) -> tuple[dict, list[dict]]:
+    """独立窗口关系检查：只报告，不改日期、不猜整体范围。
+
+    检查项与诊断 dict 是内部对照结果，非数据库存储设计。
+    输入窗口须为规范 YYYY-MM-DD HH:MM:SS；活动总窗只约束关卡/流程，
+    关卡总窗只约束关卡。未知角色不参与比较并使结果不完整。
+    不检查阶段连续、互斥、重叠，不证明正文或阶段完整性。
+    """
+    records = tuple(记录们)
+    checks, issues = [], []
+    incomplete = False
+
+    def confirmed(r):
+        return r.角色状态 == '已确认'
+
+    def precise(r):
+        return bool(r.窗口) and r.时间精度 == '精确'
+
+    def evidence_of(rows):
+        return [{'行': e.行, '文本': e.文本} for r in rows for e in r.证据]
+
+    for role in ('公告明示活动窗口', '明示关卡窗口'):
+        totals = [r for r in records if r.角色 == role and confirmed(r)]
+        if not totals:
+            continue
+        valid = [r for r in totals if precise(r)]
+        uncertain = len(valid) != len(totals)
+        distinct = {r.窗口 for r in valid}
+        if uncertain:
+            incomplete = True
+        if len(distinct) > 1:
+            evidence = evidence_of(totals)
+            first = evidence[0] if evidence else {'行': 0, '文本': ''}
+            checks.append({'类型': '明示窗口冲突', '口径': role, '状态': '冲突', '证据': evidence})
+            issues.append({'类型': '明示窗口冲突', '行': first['行'], '原文': first['文本'],
+                           '说明': f'{role}出现多个不同窗口，不选择其中一个', '证据': evidence})
+            continue
+        if uncertain or not valid:
+            checks.append({'类型': '阶段范围检查', '口径': role, '状态': '无法检查',
+                           '说明': '明示窗口有未精确解析项，不以其他重复行代替'})
+            continue
+        total = valid[0]
+        stage_roles = {'关卡开放'} if role == '明示关卡窗口' else {'关卡开放', '流程阶段'}
+        stages = [r for r in records if r.角色 in stage_roles and confirmed(r)]
+        if not stages:
+            incomplete = True
+            checks.append({'类型': '阶段范围检查', '口径': role, '状态': '无法检查', '说明': '没有可确认的阶段记录'})
+        for stage in stages:
+            evidence = evidence_of((total, stage))
+            if not precise(stage):
+                incomplete = True
+                checks.append({'类型': '阶段范围检查', '口径': role, '阶段': stage.标签,
+                               '状态': '无法检查', '证据': evidence})
+                continue
+            a, b = stage.窗口
+            start, end = total.窗口
+            outside = a < start or b > end
+            checks.append({'类型': '阶段范围检查', '口径': role, '阶段': stage.标签,
+                           '状态': '超出' if outside else '包含', '证据': evidence})
+            if outside:
+                last = stage.证据[-1] if stage.证据 else None
+                issues.append({'类型': '阶段超出明示窗口', '行': last.行 if last else 0,
+                               '原文': last.文本 if last else '',
+                               '说明': f'{stage.标签}窗口{stage.窗口}超出{role}{total.窗口}；仅报告，不裁剪',
+                               '证据': evidence})
+    if any(not confirmed(r) or not precise(r) for r in records):
+        incomplete = True
+    state = ('存在冲突' if issues else '部分无法检查' if incomplete else
+             '已检查关系未见冲突' if checks else '无明示窗口可比较')
+    return {'状态': state, '检查项': checks,
+            '口径': '仅核对本板块已确认的同口径窗口；不检查阶段互斥/连续、不以商店结束替代活动结束、不证明完整性'}, issues
+
+
+__all__ = ['原文证据', '局部记录', '局部识别结果', '识别局部记录', '检查窗口一致性']

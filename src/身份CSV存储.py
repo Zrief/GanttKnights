@@ -5,17 +5,14 @@ import csv
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import io
-import os
 from pathlib import Path
 import re
-import tempfile
 from typing import Callable
 
-from .CSV事务 import CSV写事务, 校验CSV原文
+from .CSV事务 import CSV写事务, 原子写CSV, 身份存储冲突
 from .数据保护 import 校验写回
-from .身份存储错误 import 身份存储冲突
 from .身份存储试验 import 快照列, 预检旧行映射
-from .隔离来源 import 来源被隔离
+from .隔离 import 来源被隔离
 
 业务列 = ('活动关联', '活动本名', '时间角色', '阶段序号')
 保存列 = (*快照列, *业务列)
@@ -289,26 +286,7 @@ def _保存身份CSV(
     writer = csv.DictWriter(buffer, fieldnames=保存列)
     writer.writeheader()
     writer.writerows(survivors)
-    payload = buffer.getvalue().encode('utf-8-sig')
-    parent = path.parent.resolve()
-    owned_temp: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(mode='wb', delete=False, dir=parent,
-                                         prefix=f'.{path.name}.', suffix='.tmp') as stream:
-            owned_temp = Path(stream.name).resolve()
-            if owned_temp.parent != parent or not owned_temp.name.startswith(f'.{path.name}.'):
-                raise RuntimeError('临时文件路径校验失败')
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        校验CSV原文(path, _原始字节)
-        os.replace(owned_temp, path)
-    finally:
-        if owned_temp is not None:
-            # 只清理由本次调用创建且已核对目录的唯一路径。
-            if owned_temp.parent != parent or not owned_temp.name.startswith(f'.{path.name}.'):
-                raise RuntimeError('临时文件路径校验失败')
-            owned_temp.unlink(missing_ok=True)
+    原子写CSV(path, buffer.getvalue().encode('utf-8-sig'), _原始字节)
     return 身份CSV差异(added, changed, removed, len(old))
 
 

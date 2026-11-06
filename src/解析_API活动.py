@@ -16,11 +16,12 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from . import 长期活动
 from .获取_prts import 公告页标题, 获取页面wikitext
-from .解析_公告 import 板块, 板块条目, 公告定位, 引用公告定位, 招募阶段条目, 局部时间条目, 关卡条目, 页父名, 解析活动信息, 提醒保全, 抽板块
+from .解析_公告 import 板块, 板块条目, 公告定位, 引用公告定位, 局部时间条目, 页父名, 解析活动信息, 提醒保全, 抽板块, _板块窗口
 from .日志 import logger
 from .公告认领 import 判定公告认领
 from .公告身份 import 附加来源身份, 公告条目批次
@@ -146,6 +147,88 @@ def 是网页活动(属性: dict) -> bool:
     return any("网页活动" in c.get("fulltext", "") for c in 属性.get("分类", []))
 
 
+@dataclass
+class 认领批次:
+    """`认领与生成` 的可变批次状态，显式传给 `_隔离登记`/`_收集条目`
+    （2026-11-06 起不靠闭包捕获外层变量——晚绑定与隐式依赖一并消除）。"""
+    全板块: list
+    成员们: list[dict]
+    结果: list[dict] = field(default_factory=list)
+    块输出起点: dict = field(default_factory=dict)
+    隔离来源: set = field(default_factory=set)
+    保留来源父名: set = field(default_factory=set)
+    更新问题: set = field(default_factory=set)
+
+
+def _隔离登记(批次: 认领批次, i: int, 原因: str) -> None:
+    页名, b = 批次.全板块[i]
+    批次.隔离来源.add((页名, b.标题))
+    if i in 批次.块输出起点:
+        del 批次.结果[批次.块输出起点[i]:]
+    父 = 页父名(页名)
+    # 初始化会回溯半年，扫到早已结束的老公告：解析失败不该当成"这次没更新"报给用户
+    # （它们的条目早已过期，进不了数据）。只有公告页的父活动还"进行中"才值得警告。
+    父事件 = next((m for m in 批次.成员们
+                if m.get('事件名') and (m['事件名'] == 父 or 父 in m['事件名'])), None)
+    页成员 = [m for m in 批次.成员们 if m.get('公告页') == 页名]
+    if ((父事件 is not None and 父事件.get('已结束'))
+            or (页成员 and all(m.get('已结束') for m in 页成员))):
+        logger.debug("已结束公告页的隔离不报更新问题：%s / %s（%s）", 页名, b.标题, 原因)
+        return
+    批次.保留来源父名.add(父)
+    批次.更新问题.add(f'公告页「{页名}」板块「{b.标题}」：{原因}，已局部隔离')
+
+
+def _收集条目(批次: 认领批次, 条目们, m, i: int, 页名: str, b: 板块, 父名: str) -> None:
+    """一个板块的条目落进批次：身份附加、结束占位、重复/待确认即整块隔离。"""
+    if (页名, b.标题) in 批次.隔离来源:
+        return
+    条目们 = list(条目们)
+    if not 条目们 and (_板块窗口(b) is None or (b.局部识别 is not None and 局部时间条目(b, 父名) is not None)):
+        _隔离登记(批次, i, '时间不完整或时间选用为空，不生成且禁止ask兜底')
+        return
+    块输出 = []
+    for 条目 in 条目们:
+        if not 条目.get('结束时间'):
+            # 公告只给开启时刻（赛季常驻长期玩法，如卫戍协议）：结束用 API 窗口占位。
+            if not m:
+                _隔离登记(批次, i, '长期板块只有开始时刻，且没有 API 窗口可占位')
+                return
+            条目 = dict(条目, 结束时间=m['结束'],
+                      时间角色=条目.get('时间角色') or '长期开放')
+        if (条目['类型'] in {0, -1, 长期活动.类型值}
+                and not 条目.get('时间角色') and '_局部身份依据' not in 条目):
+            条目 = dict(条目, _来源板块=(页名, b.标题))
+            if 条目['类型'] == 0:
+                条目['_卡池来源'] = '公告'
+            块输出.append(条目)
+            continue
+        条目 = 附加来源身份(条目, 页名, b.标题)
+        if 条目.get('_原角色'):
+            条目['_活动关联'] = json.dumps(['公告活动关联-v1', 页名, b.标题],
+                                       ensure_ascii=False, separators=(',', ':'))
+        块输出.append(条目)
+    keys = [a['_运行时身份'] for a in 块输出 if a.get('_运行时身份')]
+    if len(keys) != len(set(keys)):
+        _隔离登记(批次, i, '同源运行时身份重复')
+    elif any('待确认' in a.get('_身份状态', '') or a.get('_身份问题') for a in 块输出):
+        _隔离登记(批次, i, '来源或阶段身份待确认')
+    else:
+        批次.结果.extend(块输出)
+
+
+def _取公告(公告缓存: dict, 页名: str, 参考: datetime, 静默: bool = False) -> list[板块]:
+    """读一份公告页 → 板块表；读不到 → 空表。缓存键带**参考窗**：
+    同一份公告可能被复刻页指回，年份锚不同则解析结果不同，不能共用。
+    `静默` 只影响日志级别（页面所属活动已结束 → 诊断写 debug）。
+    （模块级显式传参，2026-11-06；原为 API转活动列表 内的闭包。）"""
+    键 = (页名, 参考, 静默)
+    if 键 not in 公告缓存:
+        wikitext = 获取页面wikitext(页名)
+        公告缓存[键] = 抽板块(wikitext, 参考, 静默=静默) if wikitext else []
+    return 公告缓存[键]
+
+
 def 认领与生成(成员们: list[dict], 页们: dict[str, list[板块]]) -> list[dict]:
     """组内的三层认领与条目生成（**纯函数**：网络与页面定位由调用方负责，测试直接喂字典）。
 
@@ -177,84 +260,24 @@ def 认领与生成(成员们: list[dict], 页们: dict[str, list[板块]]) -> l
         (争议块 if id(m) in 判定.争议成员 else 无时间块).update(块集合)
     # 板块索引仅协调本次认领；输出保留来源坐标，不将索引当持久身份。
     # 不同板块即使类型、窗口相同，也不能据此认定是同一个事件。
-    结果 = []
-    隔离来源, 更新问题, 保留来源父名 = set(), set(), set()
-    块输出起点 = {}
-    def 隔离(i, 原因):
-        页名, b = 全板块[i]
-        隔离来源.add((页名, b.标题))
-        if i in 块输出起点:
-            del 结果[块输出起点[i]:]
-        父 = 页父名(页名)
-        # 初始化会回溯半年，扫到早已结束的老公告：解析失败不该当成"这次没更新"报给用户
-        # （它们的条目早已过期，进不了数据）。只有公告页的父活动还"进行中"才值得警告。
-        父事件 = next((m for m in 成员们
-                    if m.get('事件名') and (m['事件名'] == 父 or 父 in m['事件名'])), None)
-        页成员 = [m for m in 成员们 if m.get('公告页') == 页名]
-        if ((父事件 is not None and 父事件.get('已结束'))
-                or (页成员 and all(m.get('已结束') for m in 页成员))):
-            logger.debug("已结束公告页的隔离不报更新问题：%s / %s（%s）", 页名, b.标题, 原因)
-            return
-        保留来源父名.add(父)
-        更新问题.add(f'公告页「{页名}」板块「{b.标题}」：{原因}，已局部隔离')
+    批次 = 认领批次(全板块=全板块, 成员们=成员们)
 
     for i, (页名, b) in enumerate(全板块):
         if i in 争议块 or i in 无时间块:
-            隔离(i, '认领身份争议' if i in 争议块 else '无公告时间接管条件，不生成且禁止ask兜底')
+            _隔离登记(批次, i, '认领身份争议' if i in 争议块 else '无公告时间接管条件，不生成且禁止ask兜底')
             continue
         if sum(p == 页名 and other.标题 == b.标题 for p, other in 全板块) > 1:
-            隔离(i, '重复来源标题，身份待确认')
+            _隔离登记(批次, i, '重复来源标题，身份待确认')
             continue
         父名 = 页父名(页名)
-        块输出起点[i] = len(结果)
-        def 收集(条目们):
-            if (页名, b.标题) in 隔离来源:
-                return
-            条目们 = list(条目们)
-            if not 条目们 and (b.窗口 is None or (b.局部识别 is not None and 局部时间条目(b, 父名) is not None)):
-                隔离(i, '时间不完整或时间选用为空，不生成且禁止ask兜底')
-                return
-            块输出 = []
-            for 条目 in 条目们:
-                if not 条目.get('结束时间'):
-                    # 公告只给开启时刻（赛季常驻长期玩法，如卫戍协议）：结束用 API 窗口占位。
-                    if not m:
-                        隔离(i, '长期板块只有开始时刻，且没有 API 窗口可占位')
-                        return
-                    条目 = dict(条目, 结束时间=m['结束'],
-                              时间角色=条目.get('时间角色') or '长期开放')
-                if (条目['类型'] in {0, -1, 长期活动.类型值}
-                        and not 条目.get('时间角色') and '_局部身份依据' not in 条目):
-                    条目 = dict(条目, _来源板块=(页名, b.标题))
-                    if 条目['类型'] == 0:
-                        条目['_卡池来源'] = '公告'
-                    块输出.append(条目)
-                    continue
-                条目 = 附加来源身份(条目, 页名, b.标题)
-                if 条目.get('_原角色'):
-                    条目['_活动关联'] = json.dumps(['公告活动关联-v1', 页名, b.标题],
-                                               ensure_ascii=False, separators=(',', ':'))
-                块输出.append(条目)
-            keys = [a['_运行时身份'] for a in 块输出 if a.get('_运行时身份')]
-            if len(keys) != len(set(keys)):
-                隔离(i, '同源运行时身份重复')
-            elif any('待确认' in a.get('_身份状态', '') or a.get('_身份问题') for a in 块输出):
-                隔离(i, '来源或阶段身份待确认')
-            else:
-                结果.extend(块输出)
+        批次.块输出起点[i] = len(批次.结果)
         m = 认领.get(i)
         if m is None:
-            收集(板块条目(b, 父名))
+            _收集条目(批次, 板块条目(b, 父名), None, i, 页名, b, 父名)
             continue
         新条目 = 局部时间条目(b, 父名, m["显示名"], m["类型"])
         if 新条目 is not None:
-            收集(新条目)
-            continue
-        阶段条 = 招募阶段条目(b, 父名, m["显示名"])
-        if 阶段条 is not None:
-            for 条目 in 阶段条:
-                条目['_局部身份依据'] = None
-            收集(阶段条)
+            _收集条目(批次, 新条目, m, i, 页名, b, 父名)
             continue
         if b.类型 == 长期活动.类型值 and b.窗口 and not b.窗口[1]:
             # 只有开启时刻的长期板块（赛季常驻）：名字要带公告里的赛季号（罗马数字原样），
@@ -263,13 +286,11 @@ def 认领与生成(成员们: list[dict], 页们: dict[str, list[板块]]) -> l
             if 命名条:
                 for 条目 in 命名条:
                     条目['_原角色'] = 条目['时间角色']    # 让收集层补活动关联
-                收集(命名条)
+                _收集条目(批次, 命名条, m, i, 页名, b, 父名)
                 continue
-        收集([{"名称": m["显示名"], "开始时间": b.窗口[0], "结束时间": b.窗口[1],
-                     "类型": m["类型"], "_parent": 父名}])
-        if 关卡 := 关卡条目(b, 父名):
-            关卡['_局部身份依据'] = None
-            收集([关卡])
+        窗口 = _板块窗口(b)
+        _收集条目(批次, [{"名称": m["显示名"], "开始时间": 窗口[0], "结束时间": 窗口[1],
+                     "类型": m["类型"], "_parent": 父名}] if 窗口 else [], m, i, 页名, b, 父名)
 
     for m in 成员们:                                 # ③ 无公告页 → ask 粗窗口兜底
         if id(m) in 已领 or id(m) in 判定.争议成员 | 判定.无时间成员:
@@ -280,7 +301,7 @@ def 认领与生成(成员们: list[dict], 页们: dict[str, list[板块]]) -> l
             # ask 兜底又生成一条，和板块自生成的「拟生态」同窗双行）。
             # 它的窗口由公告板块自生成的条目代表；名字土一点没关系，出自公告就行。
             # 长期（99）例外（2026-10-28 卫戍协议）：常驻的窗口就该用 ask 整段
-            # 时间，而它的板块抽不出对象名（见 解析_公告._长期任务名）不会自生成，
+            # 时间，而它的板块抽不出对象名（见 解析_公告._长期命名）不会自生成，
             # 压制它条目就没了。
             logger.debug("  %s → 公告未认领，不生成（由板块自生成条目代表）", m["显示名"])
             continue
@@ -298,11 +319,12 @@ def 认领与生成(成员们: list[dict], 页们: dict[str, list[板块]]) -> l
                     条目['_身份状态'] = 'API页范围可对应'
                 else:
                     条目['_身份状态'] = 'API来源身份待确认'
-            结果.append(条目)
+            批次.结果.append(条目)
             logger.debug("  %s → ask 时间（类型 %s，无公告页兜底）", m["显示名"], m["类型"])
-    全局问题 = tuple(a.get('_身份问题') or 'API来源身份待确认' for a in 结果 if '待确认' in a.get('_身份状态', '') or a.get('_身份问题'))
-    return 公告条目批次(结果, 全局问题, 隔离来源=sorted(隔离来源),
-                      更新问题=sorted(更新问题), 保留来源父名=sorted(保留来源父名))
+    全局问题 = tuple(a.get('_身份问题') or 'API来源身份待确认' for a in 批次.结果
+                     if '待确认' in a.get('_身份状态', '') or a.get('_身份问题'))
+    return 公告条目批次(批次.结果, 全局问题, 隔离来源=sorted(批次.隔离来源),
+                      更新问题=sorted(批次.更新问题), 保留来源父名=sorted(批次.保留来源父名))
 
 
 def API转活动列表(api原始: list[dict], 现在时间: str, 回溯已结束: bool = False) -> list[dict]:
@@ -381,16 +403,6 @@ def API转活动列表(api原始: list[dict], 现在时间: str, 回溯已结束
 
     公告缓存: dict[tuple[str, datetime, bool], list[板块]] = {}
 
-    def 取公告(页名: str, 参考: datetime, 静默: bool = False) -> list[板块]:
-        """读一份公告页 → 板块表；读不到 → 空表。缓存键带**参考窗**：
-        同一份公告可能被复刻页指回，年份锚不同则解析结果不同，不能共用。
-        `静默` 只影响日志级别（页面所属活动已结束 → 诊断写 debug）。"""
-        键 = (页名, 参考, 静默)
-        if 键 not in 公告缓存:
-            wikitext = 获取页面wikitext(页名)
-            公告缓存[键] = 抽板块(wikitext, 参考, 静默=静默) if wikitext else []
-        return 公告缓存[键]
-
     活动列表 = 公告条目批次()
     for 成员们 in 分组.values():
         # 长期排最后（2026-10-28 卫戍协议改赛季常驻后归入长期）：它的窗口整年，
@@ -404,7 +416,7 @@ def API转活动列表(api原始: list[dict], 现在时间: str, 回溯已结束
         if not 候选们 and 成员们[0]["类型"] != 长期活动.类型值:
             候选们 = [公告页标题(成员们[0]["事件名"])]
         页们 = {页: 表 for 页 in dict.fromkeys(候选们)
-               if (表 := 取公告(页, 成员们[0]["参考"], 组静默))}
+               if (表 := _取公告(公告缓存, 页, 成员们[0]["参考"], 组静默))}
         if not 页们 and (本体 := 成员们[0]["本体文本"]):
             # 公告页全落空时，试**活动页本体**——有的活动把整份公告直接写在
             # 页面自己的章节里（恒远津梁：{{活动信息}} 没写 公告=、

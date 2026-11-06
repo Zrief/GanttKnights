@@ -37,7 +37,7 @@ def test_空图或部分更新不使用正常无提醒回落(tmp_path, 内核模
     monkeypatch.setattr(pipeline.settings, 'warning_path', str(tmp_path / '警告.txt'))
     monkeypatch.setattr(pipeline, 'preprocess_data', lambda **kwargs: [])
     monkeypatch.setattr(pipeline, '读取新增内容', lambda: {})
-    monkeypatch.setattr(pipeline, '挑选背景图', lambda *a: 'dummy')
+    monkeypatch.setattr(pipeline, '挑选背景图', lambda *a, **kw: 'dummy')
     monkeypatch.setattr(pipeline, '布置头像', lambda *a: None)
     drawing = 内核模块('绘图_排版')
     monkeypatch.setattr(drawing, '建分区', lambda *a: [])

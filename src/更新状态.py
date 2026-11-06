@@ -2,33 +2,20 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
-import tempfile
 
+from .原子写 import 原子写文本
 from .日志 import logger
 
 
 def 记录更新状态(目录, 时间: str, 问题=(), *, 成功: bool = True) -> None:
     path = Path(目录) / '活动更新状态.json'
     payload = dict(时间=时间, 成功=成功, 问题=list(dict.fromkeys(问题)))
-    owned = None
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
-                                         prefix='.活动更新状态.', suffix='.tmp', delete=False) as stream:
-            owned = Path(stream.name).resolve()
-            json.dump(payload, stream, ensure_ascii=False, indent=2)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(owned, path)
+        原子写文本(path, json.dumps(payload, ensure_ascii=False, indent=2),
+                   前缀='.活动更新状态.')
     except OSError:
         logger.exception('记录活动更新状态失败（不影响已有CSV）')
-    finally:
-        if owned is not None:
-            if owned.parent != path.parent.resolve() or not owned.name.startswith('.活动更新状态.'):
-                raise RuntimeError('更新状态临时文件路径不一致')
-            owned.unlink(missing_ok=True)
 
 
 def 读取更新提示(目录) -> str:

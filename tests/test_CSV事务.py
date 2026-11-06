@@ -148,9 +148,10 @@ def test_锁路径为目录不删除(tx, store, tmp_path):
     assert marker.read_bytes() == b'keep'
 
 
-def test_身份事务持锁直到replace结束(store, tmp_path, monkeypatch):
+def test_身份事务持锁直到replace结束(tx, store, tmp_path, monkeypatch):
     path = tmp_path / 'a.csv'
-    native_replace = store.os.replace
+    # replace 由 CSV事务.原子写CSV 执行（身份CSV存储 的原子写已收敛到那里）
+    native_replace = tx.os.replace
     calls = []
     def guarded_replace(source, target):
         with pytest.raises(store.身份存储冲突, match='正在写回'):
@@ -158,7 +159,7 @@ def test_身份事务持锁直到replace结束(store, tmp_path, monkeypatch):
         calls.append(True)
         native_replace(source, target)
         assert lockpath(path).exists()
-    monkeypatch.setattr(store.os, 'replace', guarded_replace)
+    monkeypatch.setattr(tx.os, 'replace', guarded_replace)
     save(store, path, 'first')
     assert calls == [True] and identities(path) == {'first'}
     assert not lockpath(path).exists()

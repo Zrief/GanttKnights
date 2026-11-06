@@ -70,7 +70,7 @@ def adapt(result):
 @pytest.fixture(autouse=True)
 def 正式入口(内核模块, monkeypatch):
     module = 内核模块("公告局部识别")
-    windows = 内核模块("公告窗口检查")
+    windows = module   # 检查窗口一致性已并入 公告局部识别（2026-11-06）
 
     def extract(text, year, page=None, title_contains="SideStory"):
         _, lines = split_block(text, title_contains)
@@ -307,7 +307,9 @@ class Recruitment(unittest.TestCase):
     def test_缺分组声明不猜阶段(self):
         result = recruit(TEXT.replace("活动分为预选期与招募期：", "下面列出操作说明："))
         self.assertEqual(result["阶段记录"], [])
-        self.assertTrue(result["诊断"])
+        # 2026-11-05 起：疑似阶段行（◆预选期等）记"角色未确定"，比纯诊断更强——
+        # 选用层据此拒绝用总窗冒充领取窗口（旧轨 招募阶段条目 的语义继承）
+        self.assertTrue(any(r['角色状态'] == '待确认' for r in result['局部记录']))
 
     def test_重复阶段诊断(self):
         result = recruit(TEXT.replace("◆预选期：10月24日 21:30 - 11月01日 06:59", "◆预选期：10月24日 21:30 - 11月01日 06:59\n◆预选期：10月24日 21:30 - 11月01日 06:59"))
@@ -381,12 +383,16 @@ class SafetyVariants(unittest.TestCase):
         self.assertIsNone(result['关卡覆盖范围'])
 
     def test_未知分组名称不提升总窗(self):
-        for label in ['序章', '很长的未知分组标题也不能被忽略', '第1段']:
+        for label in ['序章', '很长的未知分组标题也不能被忽略']:
             with self.subTest(label=label):
                 result = safety_run(f'==SideStory「任意名」==\n这里列出相关内容：\n◆{label}\n活动时间：11月01日 12:00 - 11月22日 03:59\n开放关卡：【甲】')
                 self.assertFalse(any(r['角色'] == '公告明示活动窗口' for r in result['局部记录']))
                 self.assertTrue(any(i['类型'] == '未知分组标题' for i in result['诊断']))
                 self.assertIsNone(result['关卡覆盖范围'])
+        # 第1段＝疑似阶段（2026-11-05 起记"角色未确定"而非纯诊断）：总窗同样不提升
+        result = safety_run('==SideStory「任意名」==\n这里列出相关内容：\n◆第1段\n活动时间：11月01日 12:00 - 11月22日 03:59\n开放关卡：【甲】')
+        self.assertTrue(any(r['角色'] == '角色未确定' and r['标签'] == '第1段' for r in result['局部记录']))
+        self.assertFalse(any(r['角色'] == '公告明示活动窗口' for r in result['局部记录']))
 
     def test_未知ISO日期必须诊断(self):
         result = safety_run(BASE.replace("'''【战时新闻委员会】'''", "额外参与期：2026-11-02 12:00 - 2026-11-04 03:59\n'''【战时新闻委员会】'''"))

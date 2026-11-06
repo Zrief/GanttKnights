@@ -2,11 +2,10 @@
 
 为什么需要这个文件
 ------------------
-AstrBot 上架规范：插件的 logger 只能 `from astrbot.api import logger`，
-禁用标准库 `logging.getLogger`。但本仓另有两条同样硬的约束：
+AstrBot 上架规范：插件的 logger 只能 `from astrbot.api import logger`。
 内核不认识 AstrBot（`src/流水线.py` docstring）、裸机可直测（单测在无
 AstrBot 的环境加载内核模块）、CLI 独立运行。所以在这里做一次分流——
-**全仓只此一处** try-import，其余模块一律 `from .日志 import logger`。
+其余模块一律 `from .日志 import logger`。
 
 两个后端，一张脸
 ----------------
@@ -17,9 +16,7 @@ AstrBot 的环境加载内核模块）、CLI 独立运行。所以在这里做�
 （直接换后端会把 `%s` 原样打出来——main.py 两处旧调用就是这么坏的）。
 所以出口统一先 `msg % args` 落实再转发，两个后端行为一致。
 
-⚠️ 本文件是全仓**唯一**碰标准库 logging 的地方，且只用于压制第三方 httpx 的
-噪音（AstrBot 把 root logger 开在 INFO，httpx 每个请求打两行 INFO，一次出图
-几十个请求会淹掉宿主日志）——这不是插件自己的 logger，规范管的是后者。
+httpx 的请求日志交由宿主环境处理；本项目不主动调整第三方日志级别。
 """
 
 from __future__ import annotations
@@ -32,11 +29,6 @@ try:
     from astrbot.api import logger as _原始
 except ImportError:                      # 裸机：CLI / 单测（无 AstrBot 环境）
     _原始 = None
-
-if _原始 is not None:
-    import logging
-    logging.getLogger("httpx").setLevel(logging.WARNING)   # 见模块 docstring 的 ⚠️
-
 
 def _格(msg, args) -> str:
     """logging 风格的 % 惰性格式在转发前落实（loguru 不解释 %s）"""
@@ -76,10 +68,7 @@ class _适配:
 class _裸机:
     """无 AstrBot 时的极简 logger。
 
-    刻意不碰标准库 logging：上架规范字面禁止 logging.getLogger，全仓保持零出现
-    （例外只有本文件 AstrBot 分支里压 httpx 的那一处）。裸机日志只给人看，print 足够；
-    没有 stdlib handler 挂着，httpx 等依赖的 INFO 日志天然静默，原 `获取_prts` 的
-    降噪在裸机分支因此不需要。
+    裸机日志只给人看，print 足够；依赖库的日志级别交由运行环境控制。
     """
 
     _级表 = {"DEBUG": 0, "INFO": 1, "WARNING": 2, "ERROR": 3}

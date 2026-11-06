@@ -43,7 +43,6 @@ from PIL import ImageChops, ImageDraw
 
 from .config import settings
 from .甘特行 import 分行, 是多时段行
-from .绘图_图表 import 缩放图片
 from .绘图_颜色 import set_alpha_channel, 乘色
 from .绘图_主题 import 主题
 from .字体 import 注册字体, 字体指纹
@@ -238,6 +237,25 @@ def 截到宽(s: str, 最大px: float, 字号: float, family: str | None = None,
     while s and 文本宽(s + "…", 字号, family, weight) > 最大px:
         s = s[:-1]
     return s + "…"
+
+
+def 缩放图片(路径: str | Path, 目标宽: int, 目标高: int) -> np.ndarray:
+    """读图 → cover 缩放 → 居中裁剪 → float RGB (0~1)（自 绘图_图表.py 并入，2026-11-05）。
+
+    实测 2.9MB 的 WebP 解码 + LANCZOS 约 190ms；一次出图只走一次，
+    直接解码比加缓存更简单也更省内存（阶段四曾加过指纹缓存，已按第一性原理拿掉）。
+    """
+    img = PILimage.open(路径).convert("RGB")
+    sx = 目标宽 / img.width
+    sy = 目标高 / img.height
+    scale = max(sx, sy)
+    新宽 = round(img.width * scale)
+    新高 = round(img.height * scale)
+    img = img.resize((新宽, 新高), PILimage.LANCZOS)
+    left = (新宽 - 目标宽) // 2
+    top = (新高 - 目标高) // 2
+    img = img.crop((left, top, left + 目标宽, top + 目标高))
+    return np.asarray(img, dtype=np.uint8).astype(np.float64) / 255.0
 
 
 def 载图标数组(文件名: str) -> np.ndarray | None:
@@ -540,6 +558,37 @@ def 画左列组(ax, 组底: float, 组顶: float, 列宽: float, 标签: str,
             fontweight=粗字重, path_effects=粗体(主题.更深, 0.8))
 
 
+def 放条名(ax, 主题: 主题, 轴宽: float, 名: str, 左x: float, 右x: float, y中: float,
+         字号: float, 色: str, 外置: bool = True) -> None:
+    """条名放哪儿：条内放得下就居中，放不下引到条外，再不行截断。
+
+    与单条活动共用同一套判断（2026-10-31 定：多时段行也要走这套，不能写死位置）——
+    窗口把条压得很窄时，名字会自动移到条外，而不是糊出画布。
+    （模块级显式传参，2026-11-06；原为 填甘特区 内的闭包。）"""
+    宽 = 文本宽(名, 字号, weight=条名_字重)
+    内宽 = 右x - 左x
+    if 内宽 >= 宽 + 26:
+        ax.text((左x + 右x) / 2, y中, 名, fontsize=字号, color=色,
+                ha="center", va="center", zorder=4, fontweight=条名_字重)
+        return
+    if 外置 and 轴宽 - 右x >= 宽 + 60:
+        ax.annotate(名, xy=(右x, y中), xytext=(右x + 14, y中),
+                    arrowprops=dict(arrowstyle="-", color=主题.次文, lw=1.2),
+                    fontsize=字号, color=主题.主文, fontweight=条名_字重,
+                    ha="left", va="center", zorder=4)
+        return
+    if 外置 and 左x - 甘特左列px >= 宽 + 60:
+        ax.annotate(名, xy=(左x, y中), xytext=(左x - 14, y中),
+                    arrowprops=dict(arrowstyle="-", color=主题.次文, lw=1.2),
+                    fontsize=字号, color=主题.主文, fontweight=条名_字重,
+                    ha="right", va="center", zorder=4)
+        return
+    if 内宽 > 40:
+        ax.text((左x + 右x) / 2, y中, 截到宽(名, 内宽 - 10, 字号, weight=条名_字重),
+                fontsize=字号, color=色, ha="center", va="center",
+                zorder=4, fontweight=条名_字重)
+
+
 def 填甘特区(ax, fig, 记录, 主题: 主题, 左边界: datetime, 右边界: datetime,
             现在: datetime, 行高们: tuple[int, ...] = (), 行们: list[list] | None = None) -> None:
     """整幅绘图区 + 顶部日期轴带 + 每日竖网格 + TODAY 通栏线；
@@ -547,6 +596,10 @@ def 填甘特区(ax, fig, 记录, 主题: 主题, 左边界: datetime, 右边界
 
     `行们` / `行高们` 由调用方按**同一份分行结果**传入：可变行高必须与行一一对应，
     两边各分一次行（尤其是正序/倒序不同）会把行高套到别的活动上。
+
+    内嵌的 画多时段行/画合并行 与坐标单行函数（x/行顶/行底/小时/段名）**有意**闭包于
+    本区几何（轴宽/总小时/行高们……）——它们只在本函数内使用、不捕获循环变量；
+    可复用的 放条名 已上提模块级显式传参（2026-11-06）。
     """
     bb = ax.get_position()
     轴宽 = bb.width * fig.bbox.width
@@ -577,36 +630,6 @@ def 填甘特区(ax, fig, 记录, 主题: 主题, 左边界: datetime, 右边界
 
     显示 = list(reversed(记录))   # 倒序：卡池在上、长期在下（沿用原图观感）
     名字号 = 15
-
-    def 放条名(名: str, 左x: float, 右x: float, y中: float, 字号: float, 色: str,
-             外置: bool = True) -> None:
-        """条名放哪儿：条内放得下就居中，放不下引到条外，再不行截断。
-
-        与单条活动共用同一套判断（2026-10-31 定：多时段行也要走这套，不能写死位置）——
-        窗口把条压得很窄时，名字会自动移到条外，而不是糊出画布。
-        """
-        宽 = 文本宽(名, 字号, weight=条名_字重)
-        内宽 = 右x - 左x
-        if 内宽 >= 宽 + 26:
-            ax.text((左x + 右x) / 2, y中, 名, fontsize=字号, color=色,
-                    ha="center", va="center", zorder=4, fontweight=条名_字重)
-            return
-        if 外置 and 轴宽 - 右x >= 宽 + 60:
-            ax.annotate(名, xy=(右x, y中), xytext=(右x + 14, y中),
-                        arrowprops=dict(arrowstyle="-", color=主题.次文, lw=1.2),
-                        fontsize=字号, color=主题.主文, fontweight=条名_字重,
-                        ha="left", va="center", zorder=4)
-            return
-        if 外置 and 左x - 甘特左列px >= 宽 + 60:
-            ax.annotate(名, xy=(左x, y中), xytext=(左x - 14, y中),
-                        arrowprops=dict(arrowstyle="-", color=主题.次文, lw=1.2),
-                        fontsize=字号, color=主题.主文, fontweight=条名_字重,
-                        ha="right", va="center", zorder=4)
-            return
-        if 内宽 > 40:
-            ax.text((左x + 右x) / 2, y中, 截到宽(名, 内宽 - 10, 字号, weight=条名_字重),
-                    fontsize=字号, color=色, ha="center", va="center",
-                    zorder=4, fontweight=条名_字重)
 
     def 画多时段行(行, 条色, y底, y顶) -> None:
         """同一活动的多时段画成**一行**：外框 + 名字槽（占槽但不画条）+ 子阶段条。
@@ -680,13 +703,13 @@ def 填甘特区(ax, fig, 记录, 主题: 主题, 左边界: datetime, 右边界
                                    facecolor=段色, edgecolor="none", zorder=3))
             if 有右邻 and b < 总小时 - 0.01:
                 切点.append(b)      # 窗口边缘不是阶段分界，不切
-            放条名(名, x(a), x(b), 段y + 段高 / 2, 13.5, 主题.对色(段色))
+            放条名(ax, 主题, 轴宽, 名, x(a), x(b), 段y + 段高 / 2, 13.5, 主题.对色(段色))
         for b in 切点:
             ax.add_line(Line2D([x(b), x(b)], [段y, 段y + 段高], color=主题.更深,
                                linewidth=2.8, alpha=0.75,
                                solid_capstyle="butt", zorder=4.2))
         名槽y = 段y + 段高 + 多时段槽间px
-        放条名(本名, 框x + 8, 框x + 框w - 8, 名槽y + 段高 / 2, 15.5, 主题.主文)
+        放条名(ax, 主题, 轴宽, 本名, 框x + 8, 框x + 框w - 8, 名槽y + 段高 / 2, 15.5, 主题.主文)
 
     def 画合并行(行, 条色, y0, y中, 条高) -> None:
         """把 N 个常驻条目画在**同一行**里：条铺满全图、斜切分段、每段写名字。

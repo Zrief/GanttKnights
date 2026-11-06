@@ -17,6 +17,11 @@ def store(内核模块):
     return 内核模块('身份CSV存储')
 
 
+@pytest.fixture
+def tx(内核模块):
+    return 内核模块('CSV事务')   # replace 在 CSV事务.原子写CSV 里执行
+
+
 def row(name='甲', key='a', **changes):
     result = dict(名称=name, 开始时间='2026-11-01 12:00:00',
                   结束时间='2026-11-15 03:59:00', 类型=1, 子类型='', _parent='公告甲')
@@ -249,7 +254,7 @@ def test_数据保护校验在写盘前且显式允许清理(store, tmp_path, �
     assert read_rows(path) == [] and diff.过期清理 == 1
 
 
-def test_atomic_replace失败保持原文件清理自己temp(store, tmp_path, monkeypatch):
+def test_atomic_replace失败保持原文件清理自己temp(tx, store, tmp_path, monkeypatch):
     path = tmp_path / 'atomic.csv'
     write_old(path, [oldrow()])
     before = path.read_bytes()
@@ -260,7 +265,7 @@ def test_atomic_replace失败保持原文件清理自己temp(store, tmp_path, mo
         assert Path(source).exists() and Path(target) == path
         assert read_rows(source)[0]['名称'] == '新版'
         raise OSError('replace simulated failure')
-    monkeypatch.setattr(store.os, 'replace', fail)
+    monkeypatch.setattr(tx.os, 'replace', fail)
     with pytest.raises(OSError, match='simulated'):
         save(store, [row('新版')], path)
     assert path.read_bytes() == before

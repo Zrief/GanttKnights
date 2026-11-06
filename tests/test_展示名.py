@@ -12,7 +12,7 @@ import pytest
 
 from src.活动 import 活动, 排序键
 from src.提醒文案 import 提醒名, 展示名
-from src.筛选_活动 import _反推子类型, preprocess_data
+from src.筛选_活动 import preprocess_data
 
 
 @pytest.mark.parametrize("原始, 期望", [
@@ -62,31 +62,6 @@ def test_提醒名带类型(原始: str, 子类型: str, 期望: str) -> None:
     assert 提醒名(原始, 子类型) == 期望
 
 
-@pytest.mark.parametrize("名字, 期望", [
-    ("【寻访】石白深蓝之夜 · 结城理", "限时"),
-    ("【中坚池】#74 · 艾雅法拉 / 风笛", "中坚"),
-    ("【中坚池】中坚甄选07 · 圣聆初雪", "甄选"),      # 同分区里的甄选池，靠名字认
-    ("【标准池】#193 · 乌尔比安 / 仇白", "标准"),
-    ("【肉鸽】沉沦者的黑流树海", ""),                 # 长期不细分
-    ("月行水上", ""),
-])
-def test_旧数据反推子类型(名字: str, 期望: str) -> None:
-    assert _反推子类型(名字) == 期望
-
-
-def test_缺失子类型列时读CSV会自动反推(tmp_path) -> None:
-    """旧 CSV（没有 子类型 列）读进来也要能分组。⚠️ 这条随反推逻辑一起作废（见该函数时效注释）。"""
-    csv = tmp_path / "所有活动数据.csv"
-    csv.write_text(
-        "名称,开始时间,结束时间,类型,来源\n"
-        "【中坚池】#74 · 艾雅法拉 / 风笛,2026-09-24 04:00:00,2026-10-08 03:59:00,0,\n",
-        encoding="utf-8-sig",
-    )
-    记录 = preprocess_data(str(csv), now=datetime(2026, 9, 24), left_border=datetime(2026, 9, 20),
-                           right_border=datetime(2026, 10, 12))
-    assert [e.子类型 for e in 记录] == ["中坚"]
-
-
 def test_带子类型列时直接读列(tmp_path) -> None:
     csv = tmp_path / "所有活动数据.csv"
     csv.write_text(
@@ -116,6 +91,10 @@ def test_合并保存CSV写回子类型(tmp_path) -> None:
     from src.汇总_活动 import 合并保存CSV
 
     csv = tmp_path / "所有活动数据.csv"
+    # 种身份格式空库：首建必须带身份输入（身份格式是唯一存储格式）
+    csv.write_text(
+        "名称,开始时间,结束时间,类型,子类型,来源,身份,身份状态,活动关联,活动本名,时间角色,阶段序号\n",
+        encoding="utf-8-sig")
     合并保存CSV(
         [{"名称": "【中坚池】#74 · 艾雅法拉 / 风笛", "开始时间": "2026-09-24 04:00:00",
           "结束时间": "2026-10-08 03:59:00", "类型": 0, "子类型": "中坚"}],

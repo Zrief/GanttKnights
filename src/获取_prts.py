@@ -14,8 +14,7 @@ PRTS_HOME = "https://prts.wiki/"
 CLIENT = httpx.Client(timeout=30, follow_redirects=True)
 """进程级连接池：导入期建一次，之后所有请求复用它（httpx.Client 是线程安全的）。"""
 
-# httpx 的 INFO 降噪已挪到 `src/日志.py`（全仓唯一碰 logging 的地方，随 shim 的
-# AstrBot 分支生效；裸机分支没有 stdlib handler，httpx 天然静默，无需降噪）。
+# httpx 的日志级别由宿主运行环境控制；插件不主动修改第三方日志配置。
 
 _RETRYABLE = (httpx.ConnectError, httpx.TimeoutException, httpx.RemoteProtocolError, httpx.ReadError)
 

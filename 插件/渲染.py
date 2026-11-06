@@ -30,7 +30,7 @@ from pathlib import Path
 
 from ..src.config import Settings, settings as 内核设置
 from ..src.流水线 import 今天写过, 更新增预告, 更新数据, render_once
-from ..src.流水线 import 渲染结果
+from ..src.流水线 import 背景图缺失, 挑选背景图, 渲染结果
 from .配置 import 运行配置
 from ..src.日志 import logger
 
@@ -278,13 +278,8 @@ class 渲染服务:
             if not 路径.is_file():
                 raise 素材缺失(路径.parent, 文件=str(路径))
             return str(路径)
-        图片后缀 = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
-        候选 = sorted(
-            p for p in Path(设置.bg_dir).glob("*")
-            if p.is_file() and p.suffix.lower() in 图片后缀
-        )
-        if not 候选:
+        try:
+            # 轮换规则与 CLI 同一份实现（流水线.挑选背景图）：同一天同一张、换天切下一张
+            return 挑选背景图(背景目录=设置.bg_dir, 现在时间=现在时间)
+        except 背景图缺失:
             return None
-        # 使用自 1970-01-01 起的天数轮换，确保每隔 N 天遍历到下一张。
-        天数 = (现在时间.date() - datetime(1970, 1, 1).date()).days
-        return str(候选[天数 % len(候选)])

@@ -35,13 +35,12 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
-import tempfile
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..src.原子写 import 原子写文本
 from .配置 import 运行配置
 
 if TYPE_CHECKING:               # 只给注解用：运行时不建立到渲染模块的依赖
@@ -83,21 +82,6 @@ def 移出目标(目标们: tuple[str, ...], 会话: str) -> tuple[str, ...]:
 
 
 
-def _原子写(路径: Path, 体: str) -> None:
-    """同目录临时文件 + `fsync` + `os.replace`：读到的永远是完整 JSON"""
-    路径.parent.mkdir(parents=True, exist_ok=True)
-    fd, 临时 = tempfile.mkstemp(dir=str(路径.parent), prefix=".push-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(体)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(临时, 路径)
-    finally:
-        if os.path.exists(临时):
-            os.unlink(临时)
-
-
 class 推送状态:
     """`<数据目录>/推送状态.json`：当日已推记账 + 上次结果。
 
@@ -132,7 +116,8 @@ class 推送状态:
 
     def _写(self, 数据: dict) -> None:
         try:
-            _原子写(self.路径, json.dumps(数据, ensure_ascii=False, indent=2, sort_keys=True))
+            原子写文本(self.路径, json.dumps(数据, ensure_ascii=False, indent=2, sort_keys=True),
+                       前缀=".push-")
         except OSError:
             logger.exception("推送状态写不进去（不影响本次推送）：%s", self.路径)
 
@@ -166,10 +151,6 @@ class 推送状态:
     def 上次(self) -> dict:
         上次 = self.读().get("上次")
         return 上次 if isinstance(上次, dict) else {}
-
-    def 今天推过吗(self, 今天: str, 目标们: tuple[str, ...] = ()) -> bool:
-        """所有目标会话今天都推过了吗（给 `/方舟日程 状态` 用）"""
-        return bool(目标们) and all(not self.该推吗(s, 今天) for s in 目标们)
 
 
 def _现在() -> str:

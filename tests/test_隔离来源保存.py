@@ -68,14 +68,19 @@ def test_隔离新来源不新增并正常首次建文件(tmp_path, 内核模块
     assert [r['名称'] for r in read(path)] == ['正常新增']
 
 
-def test_旧格式隔离父名保留过期行并不更新(tmp_path, 内核模块):
+def test_隔离父名保留过期legacy行并不更新(tmp_path, 内核模块):
+    """库里的无身份 legacy 行（旧礼包）靠 保留来源父名 保护：过期不清、来件不覆盖。
+    占位行同批入库、无保护、先到线——它被清掉而旧礼包留下，正是保护语义的对照
+    （2026-11-05 起旧六列文件不再参与合并，本测试改在身份格式库内钉同一语义）。"""
     path = tmp_path / '活动.csv'
-    path.write_text('名称,开始时间,结束时间,类型,子类型,来源\n旧礼包,2026-09-01 12:00:00,2026-09-10 03:59:00,-1,,父\n', encoding='utf-8')
     store = 内核模块('汇总_活动')
+    store.合并保存CSV([row('占位', identity('公告板块-v1', '页', '块'), end='2026-09-20 03:59:00'),
+                       row('旧礼包', parent='父', kind=-1, end='2026-09-10 03:59:00')],
+                    path, '2026-09-01 12:00:00')
     diff = store.合并保存CSV(batch(内核模块, [row('旧礼包', parent='父', kind=-1), row('正常池', kind=0)]), path, '2026-10-30 12:00:00')
     assert {r['名称'] for r in read(path)} == {'旧礼包', '正常池'}
     assert next(r for r in read(path) if r['名称'] == '旧礼包')['结束时间'] == '2026-09-10 03:59:00'
-    assert diff.过期清理 == 0 and diff.改动 == ()
+    assert diff.过期清理 == 1 and diff.改动 == ()
 
 
 @pytest.mark.parametrize('transform', ['合并商店', '去重排序'])
