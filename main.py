@@ -37,7 +37,7 @@ from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
 PLUGIN_NAME = "astrbot_plugin_ganttknights"
 
-# ==================== 依赖：按生态的约定俗成来（2026-09-15 定，见 docs/插件化.md「装得上、上得了架」）====================
+# ==================== 依赖：按生态的约定俗成来（见 docs/插件化.md「装得上、上得了架」）====================
 #
 # **matplotlib 在导入期就 import**：宿主唯一会替插件装依赖的时刻，就是"插件导入抛
 # `ModuleNotFoundError`"的时候（`core/star/star_manager.py` 的
@@ -61,7 +61,7 @@ from .插件.指令 import 甘特图命令, 生成帮助文本  # noqa: E402
 from .插件.渲染 import 字体缺失, 素材缺失, 渲染服务  # noqa: E402
 from .插件.推送 import 推送状态, 推送服务, 加进目标, 移出目标  # noqa: E402
 
-插件版本 = "0.3.1"
+插件版本 = "0.3.2"
 """与 metadata.yaml 的 version 一致（帮助页会显示）。"""
 
 
@@ -249,7 +249,7 @@ class GanttKnightsPlugin(Star):
                     yield 结果文本
             else:
                 # 初始化＝覆盖重建：全量扫描后直接替换旧数据（旧行与旧格式都不保留），
-                # 与日常刷新的增量合并是两条路径（2026-10-31 定）。
+                # 与日常刷新的增量合并是两条路径。
                 async for 结果文本 in self._刷新流程(event, 运行配置, 回溯已结束=True):
                     yield 结果文本
             return

@@ -268,7 +268,7 @@ def _保存身份CSV(
     cutoff = (datetime.strptime(now, 日期格式) - timedelta(days=过期保留天数)).strftime(日期格式)
     # 重建同样按过期线过滤：初始化会做全量回溯扫描，但只有**有效期内**的条目才落盘。
     # 否则旧条目会在下一次日常刷新时被当成"要清理的存量"，直接触发 50% 清理保护、
-    # 让刷新一直失败（2026-10-31 宿主实测：177 条里 146 条过期）。
+    # 让刷新一直失败（宿主实测：177 条里 146 条过期）。
     survivors = [row for row in merged if row['结束时间'] >= cutoff
                  or _键(row, legacy_key) in protected_keys]
     survivor_keys = {_键(row, legacy_key) for row in survivors}

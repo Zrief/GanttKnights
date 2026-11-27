@@ -74,14 +74,6 @@ QQ 官方机器人若要在群里定时推送，请在手机 QQ 的「群设置 
 
 更多问题或建议请提交到 [Issues](https://github.com/Zrief/GanttKnights/issues)。
 
-## 计划中
-
-> 仅列尚未完成的事项；已完成内容见 [CHANGELOG](./CHANGELOG.md)。
-
-- 更灵活的提醒文案
-
-欢迎在 [Issues](https://github.com/Zrief/GanttKnights/issues) 提交建议。
-
 ## 许可与素材来源
 
 - 代码 [MIT](./LICENSE)，Copyright (c) 2026 Zrief。

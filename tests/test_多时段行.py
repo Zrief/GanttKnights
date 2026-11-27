@@ -166,6 +166,97 @@ def test_绘图按竖切分段且名字只写一次():
         plt.close(fig)
 
 
+def test_关卡阶段清理后只剩商店也照画():
+    """关卡阶段都过了清理线被滤掉、组里只剩「·商店」一条：仍按框画法画——
+    外框 + 本名 + 一段「商店」；没有阶段边界，所以一条切线都不画。
+
+    回归：此前这一行算不出任何段，`min()` 吃到空序列，整张图出不来。
+    """
+    from src.绘图_主题 import 建主题
+    _确保字体就绪()
+    主题 = 建主题(None)
+    记录 = 一组()[3:]                      # 只留商店
+    行们 = 分行(记录, 左, 右)
+    assert 行们 == [记录] and 是多时段行(行们[0])
+    高度们 = 行们行高(行们)
+    图宽px, 底栏行们, _ = 定图宽(len(行们), [], 高度们)
+    fig, gs, _, ax = 建分区画布(len(行们), len(底栏行们), 主题, None, 图宽px, 高度们)
+    ax.set_position([0.05, 0.4, 0.9, 0.5])
+    try:
+        填甘特区(ax, fig, 记录, 主题, 左, 右, 现在, 高度们)
+        文 = [t.get_text() for t in ax.texts]
+        assert 文.count('SS「甲」') == 1 and 文.count('商店') == 1
+        框 = [p for p in ax.patches if abs((p.get_alpha() or 1) - 0.75) < 1e-6]
+        assert len(框) == 1, '外框照画，不退化成普通条'
+        切 = [l for l in ax.lines if l.get_linewidth() >= 2.5 and l.get_solid_capstyle() == 'butt']
+        assert 切 == [], '只剩一段，没有阶段边界可切'
+    finally:
+        plt.close(fig)
+
+
+def 切线们(ax) -> list:
+    """多时段行的切线：2.8px 深色竖线（见 填甘特区.画多时段行）"""
+    return [l for l in ax.lines if l.get_linewidth() >= 2.5 and l.get_solid_capstyle() == 'butt']
+
+
+def x坐标(ax, fig, 时刻: datetime) -> float:
+    """时刻在轴上的像素横坐标（与 填甘特区 同一套换算）"""
+    from src.绘图_排版 import 甘特左列px
+    总小时 = (右 - 左).total_seconds() / 3600
+    绘图宽px = ax.get_position().width * fig.bbox.width - 甘特左列px
+    return 甘特左列px + (时刻 - 左).total_seconds() / 3600 / 总小时 * 绘图宽px
+
+
+def test_单阶段接商店也切在关卡结束时刻():
+    """复刻这类只有一个关卡段的活动：一阶段｜商店之间同样有一条切线，
+    位置在关卡结束时刻（旧阶段关闭 = 要注意的时刻）。"""
+    from src.绘图_主题 import 建主题
+    _确保字体就绪()
+    主题 = 建主题(None)
+    记录 = [阶段('SS「甲」·一阶段', '2026-11-05 16:00:00', '2026-11-20 03:59:00', 1),
+            阶段('SS「甲」·商店', '2026-11-05 16:00:00', '2026-11-27 03:59:00', 0, '兑换开放')]
+    行们 = 分行(记录, 左, 右)
+    高度们 = 行们行高(行们)
+    图宽px, 底栏行们, _ = 定图宽(len(行们), [], 高度们)
+    fig, gs, _, ax = 建分区画布(len(行们), len(底栏行们), 主题, None, 图宽px, 高度们)
+    ax.set_position([0.05, 0.4, 0.9, 0.5])
+    try:
+        填甘特区(ax, fig, 记录, 主题, 左, 右, 现在, 高度们)
+        切 = 切线们(ax)
+        assert len(切) == 1, '一阶段｜商店之间恰好一条切线'
+        assert 切[0].get_xdata()[0] == pytest.approx(x坐标(ax, fig, datetime(2026, 11, 20, 3, 59)))
+    finally:
+        plt.close(fig)
+
+
+def test_阶段中途开启和关闭都切():
+    """新阶段开启、旧阶段关闭都是要注意的时刻：某阶段中途开又中途关时，
+    条按时刻切成 一阶段｜二阶段｜一阶段｜商店，三处交界各一条切线、各段不重叠。"""
+    from src.绘图_主题 import 建主题
+    _确保字体就绪()
+    主题 = 建主题(None)
+    记录 = [阶段('SS「甲」·一阶段', '2026-11-01 12:00:00', '2026-11-22 03:59:00', 1),
+            阶段('SS「甲」·二阶段', '2026-11-05 16:00:00', '2026-11-10 03:59:00', 2),
+            阶段('SS「甲」·商店', '2026-11-01 12:00:00', '2026-11-29 03:59:00', 0, '兑换开放')]
+    行们 = 分行(记录, 左, 右)
+    高度们 = 行们行高(行们)
+    图宽px, 底栏行们, _ = 定图宽(len(行们), [], 高度们)
+    fig, gs, _, ax = 建分区画布(len(行们), len(底栏行们), 主题, None, 图宽px, 高度们)
+    ax.set_position([0.05, 0.4, 0.9, 0.5])
+    try:
+        填甘特区(ax, fig, 记录, 主题, 左, 右, 现在, 高度们)
+        文 = [t.get_text() for t in ax.texts]
+        assert [名 for 名 in 文 if 名 in ('一阶段', '二阶段', '商店')] == ['一阶段', '二阶段', '一阶段', '商店']
+        assert 文.count('SS「甲」') == 1
+        切 = 切线们(ax)
+        assert [l.get_xdata()[0] for l in 切] == pytest.approx([
+            x坐标(ax, fig, t) for t in (datetime(2026, 11, 5, 16, 0),
+                                        datetime(2026, 11, 10, 3, 59),
+                                        datetime(2026, 11, 22, 3, 59))])
+    finally:
+        plt.close(fig)
+
+
 def test_分组色弧不会把未知分组落到限时同色():
     """新分类（如某天出现没有子类型的「寻访」）不能回落到 t=0 与「限时」同色。"""
     from src.绘图_排版 import 组弧度表

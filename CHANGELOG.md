@@ -4,6 +4,13 @@
 
 > AstrBot 插件页的「更新日志」按钮读的就是这个文件，所以每个版本都要在这里留一段。
 
+## [0.3.2] - 2026-11-27
+
+### 修复
+
+- SideStory 关卡结束后的几天里（商店还开着时），不再提示「甘特图生成失败」，甘特图照常生成。
+- 限时复刻活动的关卡阶段与商店之间补上了分隔线。
+
 ## [0.3.1] - 2026-11-06
 
 ### 修复
@@ -172,6 +179,9 @@
 - 字体不随包，三层候选；背景图按日期固定取一张
 - 剿灭、保全等长期任务检测不出来的问题在此版修复
 
+[0.3.2]: https://github.com/Zrief/GanttKnights/releases/tag/v0.3.2
+[0.3.1]: https://github.com/Zrief/GanttKnights/releases/tag/v0.3.1
+[0.3.0]: https://github.com/Zrief/GanttKnights/releases/tag/v0.3.0
 [0.1.7]: https://github.com/Zrief/GanttKnights/releases/tag/v0.1.7
 [0.1.6]: https://github.com/Zrief/GanttKnights/releases/tag/v0.1.6
 [0.1.5]: https://github.com/Zrief/GanttKnights/releases/tag/v0.1.5
