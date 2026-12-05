@@ -16,6 +16,7 @@ def test_部分批次经流水线保存正常条目(tmp_path, 内核模块, monk
     monkeypatch.setattr(pipeline, '获取事件列表', lambda *a: ['api'])
     monkeypatch.setattr(pipeline, 'API转活动列表', lambda *a, **k: batch)
     monkeypatch.setattr(内核模块('解析_卡池'), '抓取卡池一览', lambda: [])
+    monkeypatch.setattr(内核模块('解析_常态事务'), '抓取常态事务', lambda *a: [])
     pipeline.更新数据('2026-10-30 17:00:00', 回溯已结束=True)
     with path.open(encoding='utf-8-sig', newline='') as f:
         assert [r['名称'] for r in csv.DictReader(f)] == ['正常活动']

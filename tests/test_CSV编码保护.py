@@ -30,6 +30,7 @@ def test_坏编码更新记录失败提示(tmp_path, 内核模块, monkeypatch):
     monkeypatch.setattr(pipeline, '获取事件列表', lambda *args: ['mock'])
     monkeypatch.setattr(pipeline, 'API转活动列表', lambda *args, **kwargs: cls([good]))
     monkeypatch.setattr(内核模块('解析_卡池'), '抓取卡池一览', lambda: [])
+    monkeypatch.setattr(内核模块('解析_常态事务'), '抓取常态事务', lambda *a: [])
     pipeline.更新数据('2026-10-30 18:00:00')
     warning = 内核模块('更新状态').读取更新提示(tmp_path)
     assert '更新失败' in warning and '编码' in warning

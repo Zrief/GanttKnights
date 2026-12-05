@@ -8,7 +8,7 @@ desc: |
   - `/方舟日程` 出图；完整指令见 `/方舟日程 帮助`
   - 可订阅每日推送：有节点时附提醒，也可设置为无提醒不推送
   - 时间范围、底栏面板、背景图、提醒规则和推送时间均可配置
-version: 0.3.2
+version: 0.3.3
 author: Zrief
 repo: https://github.com/Zrief/GanttKnights
 astrbot_version: ">=4.17.0"
